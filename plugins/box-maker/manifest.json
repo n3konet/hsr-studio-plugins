@@ -1,0 +1,7 @@
+{
+  "id": "examples.box-maker",
+  "name": "Box maker",
+  "version": "1.0.0",
+  "description": "A panel that makes a box model of any size and imports it.",
+  "panels": [{ "id": "box", "title": "Box", "dock": "right", "ui": "panel.html" }]
+}

@@ -1,0 +1,77 @@
+<style>
+  label { display: grid; grid-template-columns: 4em 1fr; align-items: center; margin-bottom: 6px; }
+  input { width: 100%; box-sizing: border-box; }
+  #selected { opacity: 0.7; }
+</style>
+<label>Width <input id="x" type="number" value="1" min="0.01" step="0.1" /></label>
+<label>Height <input id="y" type="number" value="1" min="0.01" step="0.1" /></label>
+<label>Depth <input id="z" type="number" value="1" min="0.01" step="0.1" /></label>
+<button id="make">Import box</button>
+<p id="status"></p>
+<p id="selected"></p>
+<script>
+  // Six faces, four corners each, so every face has its own normal.
+  function box(x, y, z) {
+    const faces = [
+      [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+      [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+      [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+    ];
+    const half = [x / 2, y / 2, z / 2];
+    const p = [], n = [], idx = [];
+    for (const [normal, u, v] of faces) {
+      const base = p.length / 3;
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        for (let k = 0; k < 3; k++) p.push((normal[k] + a * u[k] + b * v[k]) * half[k]);
+        n.push(...normal);
+      }
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    const bin = new Uint8Array(p.length * 8 + idx.length * 2);
+    new Float32Array(bin.buffer, 0, p.length).set(p);
+    new Float32Array(bin.buffer, p.length * 4, n.length).set(n);
+    new Uint16Array(bin.buffer, p.length * 8, idx.length).set(idx);
+    const json = {
+      asset: { version: "2.0", generator: "Box maker" }, scene: 0, scenes: [{ nodes: [0] }],
+      nodes: [{ name: "Box", mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2 }] }],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 24, type: "VEC3", min: half.map((h) => -h), max: half },
+        { bufferView: 1, componentType: 5126, count: 24, type: "VEC3" },
+        { bufferView: 2, componentType: 5123, count: 36, type: "SCALAR" },
+      ],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: p.length * 4 },
+        { buffer: 0, byteOffset: p.length * 4, byteLength: n.length * 4 },
+        { buffer: 0, byteOffset: p.length * 8, byteLength: idx.length * 2 },
+      ],
+      buffers: [{ byteLength: bin.length }],
+    };
+    return glb(json, bin);
+  }
+
+  function glb(json, bin) {
+    const pad = (bytes, fill) => { const out = new Uint8Array((bytes.length + 3) & ~3).fill(fill); out.set(bytes); return out; };
+    const j = pad(new TextEncoder().encode(JSON.stringify(json)), 0x20), b = pad(bin, 0);
+    const out = new Uint8Array(28 + j.length + b.length), view = new DataView(out.buffer);
+    view.setUint32(0, 0x46546c67, true); view.setUint32(4, 2, true); view.setUint32(8, out.length, true);
+    view.setUint32(12, j.length, true); view.setUint32(16, 0x4e4f534a, true); out.set(j, 20);
+    view.setUint32(20 + j.length, b.length, true); view.setUint32(24 + j.length, 0x004e4942, true); out.set(b, 28 + j.length);
+    return out;
+  }
+
+  const size = (id) => Math.max(0.01, Number(document.getElementById(id).value) || 1);
+  const status = document.getElementById("status");
+  document.getElementById("make").onclick = async () => {
+    const [x, y, z] = [size("x"), size("y"), size("z")];
+    try {
+      await hsr.importModel(`Box ${x}x${y}x${z}`, box(x, y, z));
+      status.textContent = "Imported. Place it from Content.";
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  };
+  const showSelection = (items) => (document.getElementById("selected").textContent = items.length ? `Selected: ${items.map((i) => i.name).join(", ")}` : "");
+  hsr.on("selection", showSelection);
+  hsr.selection().then(showSelection);
+</script>
