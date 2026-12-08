@@ -24,7 +24,9 @@ jobs:
         env:
           PLUGIN_SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
           PLUGIN_KEY_ID: store-1
-      - run: grep -q '"key": "store-1"' <(unzip -p dist/packages/*.hsrplugin signature.json | head -5)
+      - name: Check the packages are signed
+        run: |
+          for p in dist/packages/*.hsrplugin; do unzip -p "$p" signature.json | grep -q '"key": *"store-1"'; done
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: dist
