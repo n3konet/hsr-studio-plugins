@@ -45,7 +45,7 @@ function can(m) {
     ...(m.importers ?? []).map((i) => `Import ${i.extensions.join(", ")} files`),
     ...(m.panels ?? []).map((p) => `Add the "${p.title}" panel`),
     (m.permissions ?? []).includes("edit") ? "Change the open home" : "Read the open home",
-    m.network?.length ? `Connect to ${m.network.join(", ")}` : "No internet access",
+    m.panels?.some((p) => p.ui) ? "Its own panel pages can reach the internet" : m.network?.length ? `Connect to ${m.network.join(", ")}` : "No internet access",
   ];
 }
 
