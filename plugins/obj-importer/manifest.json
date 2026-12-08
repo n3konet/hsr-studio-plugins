@@ -1,8 +1,0 @@
-{
-  "id": "examples.obj-importer",
-  "name": "OBJ importer",
-  "version": "1.0.0",
-  "description": "Imports Wavefront .obj models: positions, normals, UVs, one object per o or g. Materials are left out.",
-  "main": "main.js",
-  "importers": [{ "extensions": [".obj"] }]
-}

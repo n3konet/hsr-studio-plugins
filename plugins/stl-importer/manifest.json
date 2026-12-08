@@ -1,0 +1,8 @@
+{
+  "id": "examples.stl-importer",
+  "name": "STL importer",
+  "version": "1.0.0",
+  "description": "Imports .stl models, binary or text, as 3D printers and CAD tools write them. Asks which unit the file is in.",
+  "main": "main.js",
+  "importers": [{ "extensions": [".stl"] }]
+}
