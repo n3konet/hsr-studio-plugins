@@ -41,7 +41,9 @@ async function arrange(grid) {
 }
 
 async function rename() {
-  if (!selected.length) return hsr.ui.ask({ title: "Nothing selected", message: "Select the objects to rename first." });
+  const keys = selected.length ? selected : await hsr.scene.selection();
+  if (!keys.length) return hsr.ui.ask({ title: "Nothing selected", message: "Select the objects to rename first." });
+  selected = keys;
   const values = await hsr.ui.form({
     title: "Rename in turn",
     submit: "Rename",
@@ -52,7 +54,7 @@ async function rename() {
   });
   if (!values) return;
   await hsr.scene.edit(async () => {
-    for (const [i, key] of selected.entries()) await hsr.scene.rename(key, `${values.base} ${values.first + i}`);
+    for (const [i, key] of keys.entries()) await hsr.scene.rename(key, `${values.base} ${values.first + i}`);
   });
 }
 

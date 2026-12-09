@@ -1,9 +1,10 @@
 {
   "id": "examples.arrange",
   "name": "Arrange",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Lines up or grids the selected objects, and renames them in turn. Each change is one undo step.",
   "main": "main.js",
   "permissions": ["edit"],
-  "panels": [{ "id": "arrange", "title": "Arrange", "dock": "right" }]
+  "panels": [{ "id": "arrange", "title": "Arrange", "dock": "right" }],
+  "commands": [{ "id": "rename", "label": "Rename Selected in Turn…" }]
 }

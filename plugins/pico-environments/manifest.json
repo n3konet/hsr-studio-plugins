@@ -1,0 +1,8 @@
+{
+  "id": "examples.pico-environments",
+  "name": "Pico environments",
+  "version": "1.2.0",
+  "description": "Imports a Pico system environment from your own copy of Pico's environment APK, or one .bundle: its layout, meshes, textures, animated models, sounds and image light. Unofficial, and not affiliated with Pico.",
+  "main": "main.js",
+  "importers": [{ "extensions": [".apk", ".bundle"] }]
+}

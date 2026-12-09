@@ -9,16 +9,19 @@
 // id from PLUGIN_KEY_ID (default "store-1"); Studio carries the public key
 // under that id. Without a key, dist/ is built unsigned for a local look.
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
 
 const SOURCE = process.env.STORE_SOURCE ?? "https://github.com/n3konet/hsr-studio-plugins/tree/main/plugins";
 const SIGNATURE = "signature.json";
 const META = "store.json";
+const REVOKED = "revoked.json";
 const MAX_UNPACKED = 50 * 2 ** 20;
 const MAX_PACKED = 20 * 2 ** 20;
 const ID = /^[a-z0-9][a-z0-9.-]{1,63}$/;
+const COMMAND_ID = /^[a-z0-9-]{1,32}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
 
 const errors = [];
@@ -101,6 +104,50 @@ function zip(entries) {
   return Buffer.concat([...locals, ...central, end]);
 }
 
+function checkCommands(where, m, entry) {
+  if (m.commands === undefined) return;
+  if (!Array.isArray(m.commands) || m.commands.length > 8) return fail(where, "commands must be a list of at most 8");
+  if (m.commands.length && !entry) return fail(where, "commands need a main script");
+  const seen = new Set();
+  for (const [i, c] of m.commands.entries()) {
+    if (!c || typeof c !== "object" || Array.isArray(c)) {
+      fail(where, `commands[${i}] must be an object`);
+      continue;
+    }
+    if (typeof c.id !== "string" || !COMMAND_ID.test(c.id)) fail(where, `commands[${i}].id must be 1-32 lowercase letters, digits or dashes`);
+    else if (seen.has(c.id)) fail(where, `command id "${c.id}" is used twice`);
+    else seen.add(c.id);
+    if (typeof c.label !== "string" || !c.label.trim() || c.label.length > 64) fail(where, `commands[${i}].label must be 1-64 characters`);
+  }
+}
+
+function loadRevoked() {
+  if (!existsSync(REVOKED)) return [];
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(REVOKED, "utf8"));
+  } catch {
+    fail(REVOKED, "isn't valid JSON");
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    fail(REVOKED, "must be a JSON array");
+    return [];
+  }
+  const list = [];
+  for (const [i, item] of raw.entries()) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      fail(REVOKED, `[${i}] must be an object`);
+      continue;
+    }
+    const sha256 = typeof item.sha256 === "string" ? item.sha256.toLowerCase() : "";
+    if (!SHA256.test(sha256)) fail(REVOKED, `[${i}].sha256 must be 64 lowercase hex characters`);
+    if (typeof item.reason !== "string" || !item.reason.trim() || item.reason.length > 200) fail(REVOKED, `[${i}].reason must be 1-200 characters`);
+    list.push({ sha256, reason: item.reason.trim() });
+  }
+  return list;
+}
+
 function check(folder, plugin) {
   const where = `plugins/${folder}`;
   let m;
@@ -124,6 +171,7 @@ function check(folder, plugin) {
   if (entry && !plugin.has(entry)) fail(where, `main "${entry}" isn't in the folder`);
   for (const p of m.panels ?? []) if (p.ui && !plugin.has(p.ui)) fail(where, `panel ui "${p.ui}" isn't in the folder`);
   if (!entry && !(m.panels ?? []).some((p) => p.ui)) fail(where, "needs main or a panel with ui");
+  checkCommands(where, m, entry);
   const size = [...plugin.values()].reduce((n, b) => n + b.length, 0);
   if (size > MAX_UNPACKED) fail(where, "is larger than 50 MB");
   return { m, meta };
@@ -132,6 +180,7 @@ function check(folder, plugin) {
 const out = process.argv[2];
 const key = process.env.PLUGIN_SIGNING_KEY ? createPrivateKey(process.env.PLUGIN_SIGNING_KEY) : null;
 const keyId = process.env.PLUGIN_KEY_ID ?? "store-1";
+const revoked = loadRevoked();
 const index = [];
 const ids = new Set();
 if (out) {
@@ -148,8 +197,10 @@ for (const folder of readdirSync("plugins").sort()) {
   ids.add(m.id);
   if (!out) continue;
   plugin.delete(META);
+  const text = signedText(plugin);
+  const contentSha256 = createHash("sha256").update(text).digest("hex");
   if (key) {
-    const signature = sign(null, Buffer.from(signedText(plugin)), key).toString("base64");
+    const signature = sign(null, Buffer.from(text), key).toString("base64");
     plugin.set(SIGNATURE, Buffer.from(JSON.stringify({ key: keyId, signature }, null, 2) + "\n"));
   }
   const packed = zip([...plugin.entries()]);
@@ -167,6 +218,7 @@ for (const folder of readdirSync("plugins").sort()) {
     can: can(m),
     package: name,
     sha256: createHash("sha256").update(packed).digest("hex"),
+    contentSha256,
     size: packed.length,
   });
 }
@@ -175,7 +227,7 @@ if (errors.length) {
   process.exit(1);
 }
 if (out) {
-  writeFileSync(join(out, "index.json"), JSON.stringify({ format: 1, plugins: index }, null, 2) + "\n");
+  writeFileSync(join(out, "index.json"), JSON.stringify({ format: 1, plugins: index, revoked }, null, 2) + "\n");
   writeFileSync(join(out, ".nojekyll"), "");
   console.log(`${index.length} plugins into ${out}${key ? `, signed with ${keyId}` : ", unsigned"}`);
 } else console.log(`${ids.size} plugins checked`);
