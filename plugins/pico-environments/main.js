@@ -1065,7 +1065,8 @@ async function compileMtlx(parsed, textures, uniforms, blend, resolveTex, worldO
         sampled = sampleColor(entry, `textureSampleLevel(${entry.wgsl}, linearWrapSampler, ${sampleUv}, max(${lod.code}, 0.0))`, outType);
       } else if (tag === "mipmapbiasimage") {
         const bias = await evalInput(ctx, node, "bias", "float", "0");
-        sampled = sampleColor(entry, `textureSampleBias(${entry.wgsl}, linearWrapSampler, ${sampleUv}, clamp(${bias.code}, -16.0, 15.99))`, outType);
+        helpers.add("biasimage");
+        sampled = sampleColor(entry, `mxSampleBias(${entry.wgsl}, ${sampleUv}, ${bias.code})`, outType);
       } else {
         sampled = sampleColor(entry, `textureSample(${entry.wgsl}, linearWrapSampler, ${sampleUv})`, tag === "UsdUVTexture" ? "vector4" : outType);
       }
@@ -1121,7 +1122,9 @@ async function compileMtlx(parsed, textures, uniforms, blend, resolveTex, worldO
     return result instanceof Map ? result.get(outputName) ?? [...result.values()][0] : result;
   }
 
+  const colorFrom = lines.length;
   const color = await evalInput(rootCtx, surface, "color", "vector3", "0, 0, 0");
+  const flat = constantValue(color.code, lines.slice(colorFrom));
   const opacity = await evalInput(rootCtx, surface, "opacity", "float", "1");
   const threshold = await evalInput(rootCtx, surface, "opacityThreshold", "float", "0");
   const toneMap = await evalInput(rootCtx, surface, "applyPostProcessToneMap", "boolean", "false");
@@ -1137,9 +1140,18 @@ async function compileMtlx(parsed, textures, uniforms, blend, resolveTex, worldO
     usesVideo = true;
     litRgb = emit("vector3", `windowLight(${color.code}, ${albedo}, s.world, s.normal)`).code;
   }
-  const finalRgb = toneMap.literal === true ? `look(${litRgb})` : `max(${litRgb}, vec3<f32>(0.0))`;
-  const finalAlpha = blend === "OPAQUE" || blend === "MASKED" ? "1.0" : `clamp(${opacity.code}, 0.0, 1.0)`;
-  lines.push(`    return vec4<f32>(${finalRgb}, ${finalAlpha});`);
+  // A blended layer that paints one dark colour through a mask is a shadow decal (Seychelles' palm
+  // shadows): over sand it reads as shade, but over a darker rock the same colour lightens it. Drawn as
+  // a multiply by that colour at the mask's strength, it darkens whatever it lies on (derived: Pico
+  // states alpha blending; its own preview shows rocks inside the shadow untouched).
+  const darken = blend === "TRANSPARENT" && flat?.length === 3 && 0.2126 * flat[0] + 0.7152 * flat[1] + 0.0722 * flat[2] <= 0.18;
+  if (darken) {
+    lines.push(`    return vec4<f32>(mix(vec3<f32>(1.0), max(${color.code}, vec3<f32>(0.0)), clamp(${opacity.code}, 0.0, 1.0)), 1.0);`);
+  } else {
+    const finalRgb = toneMap.literal === true ? `look(${litRgb})` : `max(${litRgb}, vec3<f32>(0.0))`;
+    const finalAlpha = blend === "OPAQUE" || blend === "MASKED" ? "1.0" : `clamp(${opacity.code}, 0.0, 1.0)`;
+    lines.push(`    return vec4<f32>(${finalRgb}, ${finalAlpha});`);
+  }
 
   const preamble = [];
   if (helpers.has("srgb")) {
@@ -1173,6 +1185,14 @@ async function compileMtlx(parsed, textures, uniforms, blend, resolveTex, worldO
       `fn mxScreenPos(w: vec3<f32>) -> vec4<f32> {\n    let clip = globalUniforms.clipFromWorld[0] * vec4<f32>(w, 1.0);\n    let invW = select(1.0, 1.0 / clip.w, abs(clip.w) > 1e-6);\n    let ndc = clip.xyz * invW;\n    return vec4<f32>((ndc.xy * 0.5 + vec2<f32>(0.5)) * globalUniforms.viewportSize, ndc.z, invW);\n}`,
     );
   }
+  if (helpers.has("biasimage")) {
+    // Pico's materials sharpen distant texture with a negative mip bias (-2 on Xiata's mountains, in all nine
+    // environments). One tap at that bias skips texels and crawls on Quest 2's screen. Four rotated-grid taps
+    // inside the pixel, each filtering its own share of it, keep detail down to bias -1 without the shimmer.
+    preamble.push(
+      `fn mxSampleBias(t: texture_2d<f32>, uv: vec2<f32>, bias: f32) -> vec4<f32> {\n    let dx = dpdx(uv);\n    let dy = dpdy(uv);\n    let k = exp2(clamp(bias, -1.0, 15.99));\n    let gx = dx * k;\n    let gy = dy * k;\n    var c = textureSampleGrad(t, linearWrapSampler, uv + dx * 0.125 + dy * 0.375, gx, gy);\n    c += textureSampleGrad(t, linearWrapSampler, uv + dx * 0.375 - dy * 0.125, gx, gy);\n    c += textureSampleGrad(t, linearWrapSampler, uv - dx * 0.125 - dy * 0.375, gx, gy);\n    c += textureSampleGrad(t, linearWrapSampler, uv - dx * 0.375 + dy * 0.125, gx, gy);\n    return c * 0.25;\n}`,
+    );
+  }
   if (helpers.has("place2d")) {
     preamble.push(
       `fn mxPlace2d(uv: vec2<f32>, pivot: vec2<f32>, scale: vec2<f32>, rotDeg: f32, offset: vec2<f32>) -> vec2<f32> {\n    var c = uv - offset - pivot;\n    let r = -radians(rotDeg);\n    let cr = cos(r);\n    let sr = sin(r);\n    c = vec2<f32>(c.x * cr - c.y * sr, c.x * sr + c.y * cr);\n    let sc = select(scale, vec2<f32>(1.0), abs(scale) < vec2<f32>(1e-6));\n    return c / sc + pivot;\n}`,
@@ -1191,7 +1211,69 @@ async function compileMtlx(parsed, textures, uniforms, blend, resolveTex, worldO
   const source = `${preamble.join("\n")}\nfn shade(s: Surface) -> vec4<f32> {\n${lines.join("\n")}\n}\n`;
   const texBindings = {};
   for (const entry of bound.values()) texBindings[entry.wgsl] = { index: entry.index };
-  return { source, textures: texBindings, usesUv1, vertexColor: usesVertexColor, usesVideo, windowLit };
+  return { source, textures: texBindings, usesUv1, vertexColor: usesVertexColor, usesVideo, windowLit, darken };
+}
+
+/**
+ * The numbers `code` stands for when it is built from literals only (vector constructors, swizzles and
+ * variables `lines` defines from them), else null.
+ */
+function constantValue(code, lines) {
+  const defs = new Map();
+  for (const l of lines) {
+    const m = /^\s*let (v\d+): [^=]+ = (.*);$/.exec(l);
+    if (m) defs.set(m[1], m[2]);
+  }
+  const value = (src, depth = 0) => {
+    if (depth > 32) return null;
+    let at = 0;
+    const space = () => {
+      while (src[at] === " ") at++;
+    };
+    const expr = () => {
+      space();
+      let out;
+      const num = /^-?\d+(\.\d+)?(e-?\d+)?/.exec(src.slice(at));
+      const ctor = /^vec[234]<f32>\(/.exec(src.slice(at));
+      const name = /^v\d+/.exec(src.slice(at));
+      if (num) {
+        at += num[0].length;
+        out = [Number(num[0])];
+      } else if (ctor) {
+        at += ctor[0].length;
+        out = [];
+        for (;;) {
+          const part = expr();
+          if (!part) return null;
+          out.push(...part);
+          space();
+          if (src[at] === ",") at++;
+          else if (src[at] === ")") break;
+          else return null;
+        }
+        at++;
+      } else if (name && defs.has(name[0])) {
+        at += name[0].length;
+        out = value(defs.get(name[0]), depth + 1);
+      } else if (src[at] === "(") {
+        at++;
+        out = expr();
+        space();
+        if (src[at++] !== ")") return null;
+      } else return null;
+      const swizzle = /^\.([xyzw]+)/.exec(src.slice(at));
+      if (out && swizzle) {
+        at += swizzle[0].length;
+        out = [...swizzle[1]].map((c) => out["xyzw".indexOf(c)]);
+        if (out.some((v) => v === undefined)) return null;
+      }
+      return out;
+    };
+    const out = expr();
+    space();
+    return out && at === src.length && out.every(Number.isFinite) ? out : null;
+  };
+  return value(code);
 }
 
 // ─── Textures ──────────────────────────────────────────────────────────
@@ -1793,6 +1875,9 @@ async function convertBundle(bundle, label) {
   // Read the entry timeline's settled shader/transform state (when present) so opening
   // animations settle to their resting state instead of freezing at frame 0.
   const component = (e, name) => e.elements.find((el) => el.typeName === name)?.detail;
+  // Pico's draw orders, shifted below 0: VrShell's windows draw at the default 0, and blended scenery
+  // ordered after them covered them (headset: Xiata's river and tree cards over windows).
+  const lastOrder = Math.max(0, ...scene.entities.map((e) => component(e, "DrawOrderGroupComponent")?.order).filter(Number.isInteger));
   const byId = new Map(scene.entities.map((e) => [e.id, e]));
   const rootEntity = scene.entities.find((e) => e.parent === NO_PARENT) ?? scene.entities[0];
   const entityRelPath = (e) => {
@@ -2099,8 +2184,9 @@ async function convertBundle(bundle, label) {
         const shaderIndex = addShader(matName, compiled.source);
         mat.extensions = {
           ...mat.extensions,
-          STUDIO_materials_shader: { shader: shaderIndex, textures: compiled.textures, blend: shaderBlend },
+          STUDIO_materials_shader: { shader: shaderIndex, textures: compiled.textures, blend: compiled.darken ? "multiply" : shaderBlend },
         };
+        if (compiled.darken) note("derived: dark blended layers (shadow decals) multiply what they lie on, so rocks in a shadow darken instead of turning its colour");
         if (blend === "MASKED") {
           delete mat.alphaMode;
           delete mat.alphaCutoff;
@@ -2440,6 +2526,19 @@ async function convertBundle(bundle, label) {
           primitives.push({ attributes, indices: part.indices, ...(mat ? { material: mat.index } : {}) });
         }
         if (primitives.length) {
+          // Pico draws a DrawOrderGroup's blended members in its order (Xiata's river: base, then additive
+          // waves). VrShell sorts blended draws by renderOrderOffset, then by bounds, so without it the
+          // layers swap as the viewer moves and the water flickers.
+          const order = component(e, "DrawOrderGroupComponent")?.order;
+          const blended = primitives.some((p) => {
+            const m = gltf.json.materials[p.material];
+            return m?.alphaMode === "BLEND" || (m?.extensions?.STUDIO_materials_shader?.blend ?? "opaque") !== "opaque";
+          });
+          // Pico sorts a group as one draw at its container, and Xiata's containers sit at the origin where
+          // the viewer stands: every other blended mesh is farther, so it draws first (headset: its far
+          // ridge cards drew over the tree cards when left at 0).
+          // shortcut: assumes containers near the viewer; compare distances if one sits out in the scene.
+          if (blended && lastOrder > 0) n.extras = { ...n.extras, hsr_order: Number.isInteger(order) ? order - lastOrder - 1 : -lastOrder - 2 };
           gltf.json.meshes.push({ name: geometry.name, primitives });
           n.mesh = gltf.json.meshes.length - 1;
           if (!rig?.length && component(e, "AnimGraphComponent")) note("left out animations of models without a skeleton");
